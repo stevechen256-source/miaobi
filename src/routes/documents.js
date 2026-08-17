@@ -5,20 +5,23 @@ import { spaceRole, canWriteDoc } from '../acl.js';
 
 export const router = Router();
 
-// 列出空间内文档
+// 列出空间内文档（支持分页 ?limit=&offset=）
 router.get('/spaces/:sid/documents', authenticate, (req, res) => {
   const sid = Number(req.params.sid);
   const role = spaceRole(sid, req.user.sub);
   if (!role) return res.status(403).json({ error: '你不是该空间成员' });
+  const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
+  const offset = Math.max(Number(req.query.offset) || 0, 0);
+  const total = db.prepare('SELECT COUNT(*) AS n FROM documents WHERE space_id = ?').get(sid).n;
   const documents = db
     .prepare(
       `SELECT d.id, d.title, d.author_id, d.created_at, d.updated_at,
               u.username AS author_name
        FROM documents d LEFT JOIN users u ON u.id = d.author_id
-       WHERE d.space_id = ? ORDER BY d.updated_at DESC`
+       WHERE d.space_id = ? ORDER BY d.updated_at DESC LIMIT ? OFFSET ?`
     )
-    .all(sid);
-  return res.json({ documents });
+    .all(sid, limit, offset);
+  return res.json({ documents, total, limit, offset });
 });
 
 // 创建文档

@@ -95,6 +95,34 @@ router.delete('/:id/members/:userId', authenticate, (req, res) => {
   return res.json({ ok: true });
 });
 
+// 修改成员角色
+router.put('/:id/members/:userId', authenticate, (req, res) => {
+  const spaceId = Number(req.params.id);
+  const userId = Number(req.params.userId);
+  const role = spaceRole(spaceId, req.user.sub);
+  if (!role) return res.status(403).json({ error: '你不是该空间成员' });
+  if (!canManageMembers(role)) {
+    return res.status(403).json({ error: '只有空间管理员可管理成员' });
+  }
+  const { role: newRole } = req.body || {};
+  if (!VALID_ROLES.includes(newRole)) {
+    return res.status(400).json({ error: '需提供合法 role(owner/admin/member/viewer)' });
+  }
+  const target = db
+    .prepare('SELECT role FROM space_members WHERE space_id = ? AND user_id = ?')
+    .get(spaceId, userId);
+  if (!target) return res.status(404).json({ error: '成员不存在' });
+  if (target.role === 'owner') {
+    return res.status(400).json({ error: '不能修改空间所有者的角色' });
+  }
+  if (newRole === 'owner') {
+    return res.status(400).json({ error: '不能将成员提升为空间所有者' });
+  }
+  db.prepare('UPDATE space_members SET role = ? WHERE space_id = ? AND user_id = ?')
+    .run(newRole, spaceId, userId);
+  return res.json({ ok: true, userId, role: newRole });
+});
+
 // 删除空间（仅 owner）
 router.delete('/:id', authenticate, (req, res) => {
   const spaceId = Number(req.params.id);

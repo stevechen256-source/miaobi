@@ -50,6 +50,19 @@ async function guard(fn) {
 
 const ROLE_LABEL = { owner: '所有者', admin: '管理员', member: '成员', viewer: '只读' };
 
+// 安全高亮：先转义再在已转义文本上包裹 <mark>，杜绝 XSS 与正则注入
+function highlight(text, q) {
+  const safe = escapeHtml(text || '');
+  if (!q) return safe;
+  const safeQ = escapeHtml(q);
+  try {
+    const re = new RegExp(safeQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    return safe.replace(re, (m) => `<mark>${m}</mark>`);
+  } catch {
+    return safe;
+  }
+}
+
 // ---------------- 鉴权视图 ----------------
 $$('.tab').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -88,6 +101,24 @@ $('#btn-logout').addEventListener('click', () => {
   clearToken();
   state.user = null; state.spaceId = null; state.docId = null;
   showAuth();
+});
+
+// ---------------- 深色模式 ----------------
+const THEME_KEY = 'miaobi_theme';
+function applyTheme(t) {
+  if (t === 'dark') {
+    document.documentElement.dataset.theme = 'dark';
+    $('#btn-theme').textContent = '☀️';
+  } else {
+    delete document.documentElement.dataset.theme;
+    $('#btn-theme').textContent = '🌙';
+  }
+}
+applyTheme(localStorage.getItem(THEME_KEY) || 'light');
+$('#btn-theme').addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  localStorage.setItem(THEME_KEY, next);
+  applyTheme(next);
 });
 
 // ---------------- 应用骨架 ----------------
@@ -171,9 +202,17 @@ function renderSpace(data) {
       <div class="spread"><h3>成员（${members.length}）</h3>${canManage ? '<button class="btn btn-primary btn-sm" id="add-member">+ 添加成员</button>' : ''}</div>
       <ul class="list">
         ${members.map((m) => `
-          <li>
-            <span>${escapeHtml(m.username)} <span class="muted" style="color:var(--muted);font-size:12px">${escapeHtml(m.email)}</span> ${m.status === 'banned' ? '<span class="tag banned">已封禁</span>' : ''}</span>
-            <span class="tag ${m.role}">${ROLE_LABEL[m.role]}</span>
+          <li data-uid="${m.id}">
+            <span>${escapeHtml(m.username)} <span class="muted" style="color:var(--muted);font-size:12px">${escapeHtml(m.email)}</span> ${m.status === 'banned' ? '<span class="tag banned">已封禁</span>' : ''} <span class="tag ${m.role}">${ROLE_LABEL[m.role]}</span></span>
+            ${canManage && m.role !== 'owner' ? `
+              <span class="row">
+                <select class="inline role-sel" data-uid="${m.id}">
+                  <option value="admin" ${m.role === 'admin' ? 'selected' : ''}>管理员</option>
+                  <option value="member" ${m.role === 'member' ? 'selected' : ''}>成员</option>
+                  <option value="viewer" ${m.role === 'viewer' ? 'selected' : ''}>只读</option>
+                </select>
+                <button class="btn btn-sm btn-danger rm-member" data-uid="${m.id}">移除</button>
+              </span>` : ''}
           </li>`).join('')}
       </ul>
     </div>
@@ -234,6 +273,28 @@ function renderSpace(data) {
     });
   }
 
+  if (canManage) {
+    $$('#content .role-sel').forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        const uid = Number(sel.dataset.uid);
+        const res = await guard(() => api.changeRole(space.id, uid, sel.value));
+        if (!res) return;
+        toast('角色已更新');
+        openSpace(space.id);
+      });
+    });
+    $$('#content .rm-member').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const uid = Number(btn.dataset.uid);
+        if (!confirm('确定将该成员移出空间？')) return;
+        const res = await guard(() => api.removeMember(space.id, uid));
+        if (!res) return;
+        toast('成员已移除');
+        openSpace(space.id);
+      });
+    });
+  }
+
   loadDocs(space.id);
 }
 
@@ -272,6 +333,7 @@ async function openDoc(sid, did, isNew = false) {
         <div class="row">
           ${canWrite ? '<button class="btn btn-primary btn-sm" id="doc-save">保存</button>' : ''}
           ${canWrite ? '<button class="btn btn-danger btn-sm" id="doc-del">删除</button>' : ''}
+          <button class="btn btn-ghost btn-sm" id="doc-export">导出 .md</button>
           <button class="btn btn-ghost btn-sm" id="doc-back">返回</button>
         </div>
       </div>
@@ -287,6 +349,17 @@ async function openDoc(sid, did, isNew = false) {
   ta.addEventListener('input', () => { $('#doc-preview').innerHTML = renderMarkdown(ta.value); });
 
   $('#doc-back').addEventListener('click', () => openSpace(sid));
+  const expBtn = $('#doc-export');
+  if (expBtn) expBtn.addEventListener('click', () => {
+    const name = (doc.title || '未命名文档').replace(/[\\/:*?"<>|]/g, '_');
+    const blob = new Blob([ta.value], { type: 'text/markdown;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${name}.md`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast('已导出 Markdown');
+  });
   const saveBtn = $('#doc-save');
   if (saveBtn) saveBtn.addEventListener('click', async () => {
     const res = await guard(() => api.updateDoc(sid, did, {
@@ -329,7 +402,7 @@ async function doSearch(q) {
       <h2>🔍 搜索「${escapeHtml(q)}」· ${data.results.length} 条结果</h2>
       <ul class="list">${data.results.map((r) => `
         <li data-sid="${r.space_id}" data-did="${r.id}">
-          <span>${escapeHtml(r.title)} <span class="muted" style="color:var(--muted);font-size:12px">· 来自 ${escapeHtml(r.space_name)}</span></span>
+          <span>${highlight(r.title, q)} <span class="muted" style="color:var(--muted);font-size:12px">· 来自 ${highlight(r.space_name, q)}</span></span>
           <span class="tag">打开</span>
         </li>`).join('')}</ul>
     </div>`;

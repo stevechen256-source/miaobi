@@ -6,11 +6,11 @@
 
 ## ✨ 特性
 
-- **用户系统**：注册 / 登录，bcrypt 密码哈希，JWT（Bearer）鉴权，`/me` 续期。
-- **工作空间**：创建空间、邀请成员、四种角色 `owner / admin / member / viewer`。
-- **文档协作**：Markdown 文档 CRUD、按空间隔离的全文搜索、前端实时预览。
+- **用户系统**：注册 / 登录，bcrypt 密码哈希，JWT（Bearer）鉴权，`/me` 续期；**封禁即时生效**（被封禁用户的已签发令牌立即失效，无需等待过期）。
+- **工作空间**：创建空间、邀请成员、四种角色 `owner / admin / member / viewer`，支持**改角色 / 移除成员**。
+- **文档协作**：Markdown 文档 CRUD、按空间隔离的全文搜索（前端安全高亮命中词）、前端实时预览、**可导出 `.md` 文件**、列表**分页**（`?limit=&offset=`）。
 - **后台管理**（仅 `admin`）：用户列表、封禁 / 解封、全空间概览、全站统计。
-- **精美前端**：原生 HTML/CSS/JS 单页应用，左侧空间栏 + 文档编辑器 + 管理后台，无打包步骤。
+- **精美前端**：原生 HTML/CSS/JS 单页应用，左侧空间栏 + 文档编辑器 + 管理后台，**深色模式**一键切换并记忆偏好，无打包步骤。
 
 ## 🧱 技术栈
 
@@ -82,9 +82,10 @@ miaobi/
 | GET | `/api/spaces` | 我的空间列表 | 登录 |
 | GET | `/api/spaces/:id` | 空间详情 + 成员 | 成员 |
 | POST | `/api/spaces/:id/members` | 加成员 | owner/admin |
+| PUT | `/api/spaces/:id/members/:uid` | 改成员角色（禁改/提所有者） | owner/admin |
 | DELETE | `/api/spaces/:id/members/:uid` | 移除成员 | owner/admin |
 | DELETE | `/api/spaces/:id` | 删空间 | owner |
-| GET/POST | `/api/spaces/:sid/documents` | 列/建文档 | 成员(写需非 viewer) |
+| GET/POST | `/api/spaces/:sid/documents` | 列（支持 `?limit=&offset=`）/ 建文档 | 成员(写需非 viewer) |
 | GET/PUT/DELETE | `/api/spaces/:sid/documents/:docId` | 读/改/删文档 | 成员(写需非 viewer) |
 | GET | `/api/search?q=` | 全文搜索 | 登录 |
 | GET | `/api/admin/users` `/stats` `/spaces` | 后台 | admin |
@@ -105,13 +106,13 @@ miaobi/
 npm test     # 运行 test/api.test.js（node --test）
 ```
 
-覆盖：注册/登录（含邮箱登录、缺字段、弱密码、重复）、JWT 鉴权拦截、空间-成员-文档完整权限链路（owner/admin/member/viewer 四方矩阵）、搜索隔离、后台统计/封禁/管理员保护、级联删除、边界（404/400/非法角色/未匹配路由）。当前 **25/25 全部通过**。
+覆盖：注册/登录（含邮箱登录、缺字段、弱密码、重复）、JWT 鉴权拦截、**封禁用户旧令牌立即失效(403)**、空间-成员-文档完整权限链路（owner/admin/member/viewer 四方矩阵）、**成员角色修改**、搜索隔离、后台统计/封禁/管理员保护、级联删除、文档列表分页、边界（404/400/非法角色/未匹配路由）。当前 **29/29 全部通过**。
 
 ## ✅ 质量保障
 
-- 后端集成测试 `node --test` 全绿（25/25）。
+- 后端集成测试 `node --test` 全绿（29/29）。
 - 前端三个 JS 模块均通过 `node --check` 语法校验。
-- 真实服务器端到端冒烟：注册/登录/建空间/拉成员/建文档/搜索/静态资源/JSON 404/SPA 兜底 全部 200；viewer 读文档正常、增改删均 403。
+- 真实服务器端到端冒烟：注册/登录/建空间/拉成员/改角色/建文档/搜索/分页/静态资源/JSON 404/SPA 兜底 全部 200；viewer 读文档正常、增改删均 403；封禁后原令牌立即 403。
 
 ## ⚠️ 边界与下一步
 

@@ -34,10 +34,11 @@ export const api = {
   createSpace: (b) => request('POST', '/api/spaces', b),
   getSpace: (id) => request('GET', `/api/spaces/${id}`),
   addMember: (id, b) => request('POST', `/api/spaces/${id}/members`, b),
+  changeRole: (id, uid, role) => request('PUT', `/api/spaces/${id}/members/${uid}`, { role }),
   removeMember: (id, uid) => request('DELETE', `/api/spaces/${id}/members/${uid}`),
   deleteSpace: (id) => request('DELETE', `/api/spaces/${id}`),
   // 文档
-  listDocs: (sid) => request('GET', `/api/spaces/${sid}/documents`),
+  listDocs: (sid, opts = {}) => request('GET', `/api/spaces/${sid}/documents${opts.limit ? `?limit=${opts.limit}&offset=${opts.offset || 0}` : ''}`),
   createDoc: (sid, b) => request('POST', `/api/spaces/${sid}/documents`, b),
   getDoc: (sid, did) => request('GET', `/api/spaces/${sid}/documents/${did}`),
   updateDoc: (sid, did, b) => request('PUT', `/api/spaces/${sid}/documents/${did}`, b),

@@ -208,3 +208,39 @@ input.inline:focus { border-color: var(--brand); }
   .stats { grid-template-columns: repeat(2, 1fr); }
   .sidebar { width: 200px; }
 }
+
+/* ---------- 搜索高亮 ---------- */
+mark { background: #fff1a8; color: inherit; border-radius: 3px; padding: 0 2px; }
+
+/* ---------- 深色模式 ---------- */
+[data-theme="dark"] {
+  --bg: #15171e;
+  --panel: #1f2230;
+  --ink: #e8eaf2;
+  --muted: #9aa0b4;
+  --line: #2e3242;
+  --brand: #8b8bf0;
+  --brand-dark: #a9a9f6;
+  --brand-soft: #2a2d44;
+  --ok: #45c98a;
+  --warn: #e8a33d;
+  --danger: #f0788c;
+  --shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+[data-theme="dark"] .auth-wrap {
+  background: linear-gradient(135deg, #2a2d5a 0%, #4a3a7a 100%);
+}
+[data-theme="dark"] .field input,
+[data-theme="dark"] .search,
+[data-theme="dark"] input.inline,
+[data-theme="dark"] .editor-grid textarea {
+  background: #15171e; color: var(--ink);
+}
+[data-theme="dark"] .preview { background: #191b24; }
+[data-theme="dark"] .preview code { background: #2a2d44; }
+[data-theme="dark"] .preview pre { background: #0e0f15; }
+[data-theme="dark"] .tab { background: #232634; color: var(--muted); }
+[data-theme="dark"] .btn-ghost:hover { background: #2a2d3c; }
+[data-theme="dark"] .spaces-list li:hover { background: #232634; }
+[data-theme="dark"] .list li:hover { border-color: var(--brand); }
+[data-theme="dark"] mark { background: #5a5320; color: #fff; }
