@@ -1,0 +1,401 @@
+import { api, getToken, setToken, clearToken } from './api.js';
+import { escapeHtml, renderMarkdown } from './md.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+const authView = $('#auth-view');
+const appView = $('#app-view');
+const authForm = $('#auth-form');
+const authError = $('#auth-error');
+const authSubmit = $('#auth-submit');
+const content = $('#content');
+const spacesListEl = $('#spaces-list');
+const meBadge = $('#me-badge');
+const btnAdmin = $('#btn-admin');
+const searchInput = $('#search-input');
+
+const state = { user: null, spaceId: null, docId: null, mode: 'spaces' };
+let authMode = 'login';
+
+// ---------------- 工具 ----------------
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { t.hidden = true; }, 2200);
+}
+
+function openModal(innerHtml) {
+  const mask = document.createElement('div');
+  mask.className = 'modal-mask';
+  mask.innerHTML = `<div class="modal">${innerHtml}</div>`;
+  document.body.appendChild(mask);
+  mask.addEventListener('click', (e) => { if (e.target === mask) mask.remove(); });
+  return {
+    el: mask,
+    close: () => mask.remove(),
+  };
+}
+
+async function guard(fn) {
+  try { return await fn(); }
+  catch (e) {
+    if (e.status === 401) { clearToken(); showAuth(); toast('登录已失效，请重新登录'); }
+    else toast(e.message || '操作失败');
+    return null;
+  }
+}
+
+const ROLE_LABEL = { owner: '所有者', admin: '管理员', member: '成员', viewer: '只读' };
+
+// ---------------- 鉴权视图 ----------------
+$$('.tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    $$('.tab').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    authMode = btn.dataset.tab;
+    authError.hidden = true;
+    // 注册态：填用户名 + 邮箱；登录态：只填登录名
+    $('#field-username').hidden = authMode !== 'register';
+    $('#field-email').hidden = authMode !== 'register';
+    $('#field-login').hidden = authMode === 'register';
+    authSubmit.textContent = authMode === 'register' ? '注 册' : '登 录';
+  });
+});
+
+authForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  authError.hidden = true;
+  const fd = new FormData(authForm);
+  const payload = Object.fromEntries(fd.entries());
+  const res = await guard(async () => {
+    if (authMode === 'register') {
+      if (!payload.username || !payload.email || !payload.password) throw new Error('请填写所有字段');
+      return api.register(payload);
+    }
+    if (!payload.login || !payload.password) throw new Error('请填写登录名与密码');
+    return api.login(payload);
+  });
+  if (!res) return;
+  setToken(res.token);
+  state.user = res.user;
+  showApp();
+});
+
+$('#btn-logout').addEventListener('click', () => {
+  clearToken();
+  state.user = null; state.spaceId = null; state.docId = null;
+  showAuth();
+});
+
+// ---------------- 应用骨架 ----------------
+function showAuth() {
+  authView.hidden = false;
+  appView.hidden = true;
+}
+function showApp() {
+  authView.hidden = true;
+  appView.hidden = false;
+  meBadge.textContent = `${state.user.username} · ${state.user.role === 'admin' ? '管理员' : '成员'}`;
+  btnAdmin.hidden = state.user.role !== 'admin';
+  loadSpaces();
+  content.innerHTML = '<div class="placeholder">从左侧选择一个空间，或新建一个开始协作 ✨</div>';
+}
+
+async function loadSpaces() {
+  const data = await guard(() => api.listSpaces());
+  if (!data) return;
+  state.spaces = data.spaces;
+  spacesListEl.innerHTML = '';
+  if (data.spaces.length === 0) {
+    spacesListEl.innerHTML = '<li style="color:var(--muted);font-size:13px;cursor:default">还没有空间，点右上角 + 新建</li>';
+    return;
+  }
+  data.spaces.forEach((sp) => {
+    const li = document.createElement('li');
+    if (sp.id === state.spaceId) li.classList.add('active');
+    li.innerHTML = `<span class="sp-name">${escapeHtml(sp.name)}</span><span class="sp-role">${ROLE_LABEL[sp.my_role] || sp.my_role}</span>`;
+    li.addEventListener('click', () => openSpace(sp.id));
+    spacesListEl.appendChild(li);
+  });
+}
+
+$('#btn-new-space').addEventListener('click', () => {
+  const m = openModal(`
+    <h3>新建空间</h3>
+    <div class="field"><label>空间名称</label><input class="inline" id="ns-name" placeholder="例如：市场部知识库" /></div>
+    <div class="field"><label>简介（可选）</label><input class="inline" id="ns-desc" placeholder="一句话说明用途" /></div>
+    <div class="modal-actions"><button class="btn btn-ghost" id="ns-cancel">取消</button><button class="btn btn-primary" id="ns-ok">创建</button></div>
+  `);
+  $('#ns-cancel', m.el).addEventListener('click', m.close);
+  $('#ns-ok', m.el).addEventListener('click', async () => {
+    const name = $('#ns-name', m.el).value.trim();
+    if (!name) return toast('请填写空间名称');
+    const res = await guard(() => api.createSpace({ name, description: $('#ns-desc', m.el).value.trim() }));
+    if (!res) return;
+    m.close();
+    await loadSpaces();
+    openSpace(res.space.id);
+    toast('空间已创建');
+  });
+});
+
+// ---------------- 空间详情 ----------------
+async function openSpace(id) {
+  state.spaceId = id;
+  state.docId = null;
+  state.mode = 'space';
+  $$('.spaces-list li').forEach((li) => li.classList.remove('active'));
+  await loadSpaces();
+  const data = await guard(() => api.getSpace(id));
+  if (!data) return;
+  renderSpace(data);
+}
+
+function renderSpace(data) {
+  const { space, role, members } = data;
+  const canManage = (role === 'owner' || role === 'admin');
+  const canWrite = (role === 'owner' || role === 'admin' || role === 'member');
+
+  let html = `
+    <div class="panel">
+      <div class="spread">
+        <h2>📁 ${escapeHtml(space.name)}</h2>
+        ${role === 'owner' ? '<button class="btn btn-danger btn-sm" id="del-space">删除空间</button>' : ''}
+      </div>
+      <p style="color:var(--muted);margin:0">${escapeHtml(space.description || '暂无简介')} · 你的角色：<b>${ROLE_LABEL[role]}</b></p>
+    </div>
+    <div class="panel">
+      <div class="spread"><h3>成员（${members.length}）</h3>${canManage ? '<button class="btn btn-primary btn-sm" id="add-member">+ 添加成员</button>' : ''}</div>
+      <ul class="list">
+        ${members.map((m) => `
+          <li>
+            <span>${escapeHtml(m.username)} <span class="muted" style="color:var(--muted);font-size:12px">${escapeHtml(m.email)}</span> ${m.status === 'banned' ? '<span class="tag banned">已封禁</span>' : ''}</span>
+            <span class="tag ${m.role}">${ROLE_LABEL[m.role]}</span>
+          </li>`).join('')}
+      </ul>
+    </div>
+    <div class="panel">
+      <div class="spread"><h3>文档</h3>${canWrite ? '<button class="btn btn-primary btn-sm" id="new-doc">+ 新建文档</button>' : ''}</div>
+      <div id="doc-list"><p class="muted" style="color:var(--muted)">加载中…</p></div>
+    </div>
+  `;
+  content.innerHTML = html;
+
+  if (role === 'owner') {
+    $('#del-space').addEventListener('click', async () => {
+      if (!confirm(`确定删除空间「${space.name}」？该空间下所有文档将一并删除。`)) return;
+      const res = await guard(() => api.deleteSpace(space.id));
+      if (!res) return;
+      state.spaceId = null;
+      await loadSpaces();
+      content.innerHTML = '<div class="placeholder">空间已删除</div>';
+      toast('空间已删除');
+    });
+  }
+
+  const addBtn = $('#add-member');
+  if (addBtn) {
+    addBtn.addEventListener('click', () => {
+      const m = openModal(`
+        <h3>添加成员到「${escapeHtml(space.name)}」</h3>
+        <div class="field"><label>用户名</label><input class="inline" id="am-user" placeholder="目标用户用户名" /></div>
+        <div class="field"><label>角色</label>
+          <select class="inline" id="am-role">
+            <option value="admin">管理员（可管理成员）</option>
+            <option value="member" selected>成员（可编辑文档）</option>
+            <option value="viewer">只读（仅查看）</option>
+          </select>
+        </div>
+        <div class="modal-actions"><button class="btn btn-ghost" id="am-cancel">取消</button><button class="btn btn-primary" id="am-ok">添加</button></div>
+      `);
+      $('#am-cancel', m.el).addEventListener('click', m.close);
+      $('#am-ok', m.el).addEventListener('click', async () => {
+        const username = $('#am-user', m.el).value.trim();
+        const role2 = $('#am-role', m.el).value;
+        if (!username) return toast('请填写用户名');
+        const res = await guard(() => api.addMember(space.id, { username, role: role2 }));
+        if (!res) return;
+        m.close();
+        openSpace(space.id);
+        toast('成员已添加');
+      });
+    });
+  }
+
+  const newDocBtn = $('#new-doc');
+  if (newDocBtn) {
+    newDocBtn.addEventListener('click', async () => {
+      const res = await guard(() => api.createDoc(space.id, { title: '未命名文档', content: '' }));
+      if (!res) return;
+      openDoc(space.id, res.document.id, true);
+    });
+  }
+
+  loadDocs(space.id);
+}
+
+async function loadDocs(sid) {
+  const data = await guard(() => api.listDocs(sid));
+  const box = $('#doc-list');
+  if (!data || !box) return;
+  if (data.documents.length === 0) {
+    box.innerHTML = '<p class="muted" style="color:var(--muted)">还没有文档，点「+ 新建文档」。</p>';
+    return;
+  }
+  box.innerHTML = `<ul class="list">${data.documents.map((d) => `
+    <li data-doc="${d.id}">
+      <span>${escapeHtml(d.title)} <span class="muted" style="color:var(--muted);font-size:12px">· ${escapeHtml(d.author_name || '未知')}</span></span>
+      <span class="tag">打开</span>
+    </li>`).join('')}</ul>`;
+  $$('#doc-list li').forEach((li) => {
+    li.addEventListener('click', () => openDoc(sid, Number(li.dataset.doc)));
+  });
+}
+
+// ---------------- 文档编辑器 ----------------
+async function openDoc(sid, did, isNew = false) {
+  state.spaceId = sid;
+  state.docId = did;
+  state.mode = 'doc';
+  const data = await guard(() => api.getDoc(sid, did));
+  if (!data) return;
+  const doc = data.document;
+  const role = data.role;
+  const canWrite = (role === 'owner' || role === 'admin' || role === 'member');
+  content.innerHTML = `
+    <div class="panel">
+      <div class="spread">
+        <input class="inline" id="doc-title" value="${escapeHtml(doc.title)}" ${canWrite ? '' : 'readonly'} style="font-size:16px;font-weight:600;min-width:260px" />
+        <div class="row">
+          ${canWrite ? '<button class="btn btn-primary btn-sm" id="doc-save">保存</button>' : ''}
+          ${canWrite ? '<button class="btn btn-danger btn-sm" id="doc-del">删除</button>' : ''}
+          <button class="btn btn-ghost btn-sm" id="doc-back">返回</button>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="editor-grid">
+        <textarea id="doc-content" placeholder="在此用 Markdown 写作…" ${canWrite ? '' : 'readonly'}>${escapeHtml(doc.content)}</textarea>
+        <div class="preview" id="doc-preview">${renderMarkdown(doc.content)}</div>
+      </div>
+    </div>
+  `;
+  const ta = $('#doc-content');
+  ta.addEventListener('input', () => { $('#doc-preview').innerHTML = renderMarkdown(ta.value); });
+
+  $('#doc-back').addEventListener('click', () => openSpace(sid));
+  const saveBtn = $('#doc-save');
+  if (saveBtn) saveBtn.addEventListener('click', async () => {
+    const res = await guard(() => api.updateDoc(sid, did, {
+      title: $('#doc-title').value.trim() || '未命名文档',
+      content: ta.value,
+    }));
+    if (!res) return;
+    toast('已保存');
+    loadDocs(sid);
+  });
+  const delBtn = $('#doc-del');
+  if (delBtn) delBtn.addEventListener('click', async () => {
+    if (!confirm('确定删除该文档？')) return;
+    const res = await guard(() => api.deleteDoc(sid, did));
+    if (!res) return;
+    openSpace(sid);
+    toast('文档已删除');
+  });
+}
+
+// ---------------- 搜索 ----------------
+let searchTimer = null;
+searchInput.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  const q = searchInput.value.trim();
+  if (!q) { if (state.mode === 'search') { content.innerHTML = '<div class="placeholder">从左侧选择一个空间，或新建一个开始协作 ✨</div>'; state.mode = 'spaces'; } return; }
+  searchTimer = setTimeout(() => doSearch(q), 300);
+});
+
+async function doSearch(q) {
+  const data = await guard(() => api.search(q));
+  if (!data) return;
+  state.mode = 'search';
+  if (data.results.length === 0) {
+    content.innerHTML = `<div class="panel"><h2>🔍 搜索「${escapeHtml(q)}」</h2><p class="muted" style="color:var(--muted)">没有匹配的文档。</p></div>`;
+    return;
+  }
+  content.innerHTML = `
+    <div class="panel">
+      <h2>🔍 搜索「${escapeHtml(q)}」· ${data.results.length} 条结果</h2>
+      <ul class="list">${data.results.map((r) => `
+        <li data-sid="${r.space_id}" data-did="${r.id}">
+          <span>${escapeHtml(r.title)} <span class="muted" style="color:var(--muted);font-size:12px">· 来自 ${escapeHtml(r.space_name)}</span></span>
+          <span class="tag">打开</span>
+        </li>`).join('')}</ul>
+    </div>`;
+  $$('#content li').forEach((li) => li.addEventListener('click', () => openDoc(Number(li.dataset.sid), Number(li.dataset.did))));
+}
+
+// ---------------- 后台管理 ----------------
+btnAdmin.addEventListener('click', renderAdmin);
+
+async function renderAdmin() {
+  state.mode = 'admin';
+  const [stats, users, spaces] = await Promise.all([
+    guard(() => api.adminStats()),
+    guard(() => api.adminUsers()),
+    guard(() => api.adminSpaces()),
+  ]);
+  if (!stats || !users || !spaces) return;
+  content.innerHTML = `
+    <div class="panel">
+      <h2>🛠️ 后台管理</h2>
+      <div class="stats">
+        <div class="stat"><div class="num">${stats.stats.users}</div><div class="lbl">用户</div></div>
+        <div class="stat"><div class="num">${stats.stats.spaces}</div><div class="lbl">空间</div></div>
+        <div class="stat"><div class="num">${stats.stats.documents}</div><div class="lbl">文档</div></div>
+        <div class="stat"><div class="num">${stats.stats.banned}</div><div class="lbl">已封禁</div></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h3>用户管理</h3>
+      <ul class="list" id="admin-users">${users.users.map((u) => `
+        <li data-uid="${u.id}">
+          <span>${escapeHtml(u.username)} <span class="muted" style="color:var(--muted);font-size:12px">${escapeHtml(u.email)}</span> ${u.role === 'admin' ? '<span class="tag admin">管理员</span>' : ''} ${u.status === 'banned' ? '<span class="tag banned">已封禁</span>' : ''}</span>
+          ${u.role === 'admin' ? '<span class="tag">—</span>' : `<button class="btn btn-sm ${u.status === 'banned' ? 'btn-primary' : 'btn-danger'}" data-ban="${u.id}">${u.status === 'banned' ? '解封' : '封禁'}</button>`}
+        </li>`).join('')}</ul>
+    </div>
+    <div class="panel">
+      <h3>全部空间</h3>
+      <ul class="list">${spaces.spaces.map((s) => `
+        <li><span>${escapeHtml(s.name)} <span class="muted" style="color:var(--muted);font-size:12px">· 所有者 ${escapeHtml(s.owner_name)} · ${s.member_count} 成员 · ${s.doc_count} 文档</span></span></li>`).join('')}</ul>
+    </div>
+  `;
+  $$('#admin-users [data-ban]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const uid = Number(btn.dataset.ban);
+      const banned = btn.textContent.trim() === '封禁';
+      const res = await guard(() => api.adminBan(uid, banned));
+      if (!res) return;
+      renderAdmin();
+      toast(banned ? '已封禁' : '已解封');
+    });
+  });
+}
+
+// ---------------- 启动 ----------------
+async function boot() {
+  if (getToken()) {
+    try {
+      const { user } = await api.me();
+      state.user = user;
+      showApp();
+      return;
+    } catch {
+      clearToken();
+    }
+  }
+  showAuth();
+}
+
+boot();

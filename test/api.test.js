@@ -1,0 +1,311 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+// 必须在 import 业务模块前设置，确保使用内存库 + 固定密钥
+process.env.DB_PATH = ':memory:';
+process.env.JWT_SECRET = 'test-secret-miaobi';
+
+const app = (await import('../src/server.js')).default;
+const db = (await import('../src/db.js')).default;
+const { hashPassword } = await import('../src/auth.js');
+const request = (await import('supertest')).default;
+
+function reg(username, password = 'pass123', email) {
+  return request(app).post('/api/auth/register').send({
+    username,
+    email: email || `${username}@example.com`,
+    password,
+  });
+}
+function login(login, password) {
+  return request(app).post('/api/auth/login').send({ login, password });
+}
+function auth(token) { return { Authorization: `Bearer ${token}` }; }
+
+// ---------------- 基础鉴权 ----------------
+test('健康检查', async () => {
+  const res = await request(app).get('/api/health');
+  assert.equal(res.status, 200);
+  assert.equal(res.body.ok, true);
+});
+
+test('注册返回令牌与用户', async () => {
+  const res = await reg('alice');
+  assert.equal(res.status, 201);
+  assert.ok(res.body.token);
+  assert.equal(res.body.user.username, 'alice');
+  assert.equal(res.body.user.role, 'user');
+});
+
+test('注册返回的用户不含密码哈希', async () => {
+  const res = await reg('nopw');
+  assert.equal(res.status, 201);
+  assert.equal(res.body.user.password_hash, undefined);
+});
+
+test('缺字段注册被拒 (400)', async () => {
+  const res = await request(app).post('/api/auth/register').send({ username: 'x' });
+  assert.equal(res.status, 400);
+});
+
+test('密码过短注册被拒 (400)', async () => {
+  const res = await reg('shortpw', '123');
+  assert.equal(res.status, 400);
+});
+
+test('重复注册被拒 (409)', async () => {
+  await reg('bob');
+  const res = await reg('bob');
+  assert.equal(res.status, 409);
+});
+
+test('可用邮箱登录', async () => {
+  await reg('carol', 'rightpw', 'carol.email@example.com');
+  const res = await login('carol.email@example.com', 'rightpw');
+  assert.equal(res.status, 200);
+  assert.ok(res.body.token);
+});
+
+test('密码错误登录失败 (401)', async () => {
+  await reg('dave', 'rightpw');
+  const res = await login('dave', 'wrongpw');
+  assert.equal(res.status, 401);
+});
+
+test('非法 JWT 访问受保护接口 (401)', async () => {
+  const res = await request(app).get('/api/spaces').set(auth('not-a-real-token'));
+  assert.equal(res.status, 401);
+});
+
+test('无令牌访问受保护接口 (401)', async () => {
+  const res = await request(app).get('/api/spaces');
+  assert.equal(res.status, 401);
+});
+
+test('me 接口返回当前用户', async () => {
+  const a = await reg('meuser');
+  const res = await request(app).get('/api/auth/me').set(auth(a.body.token));
+  assert.equal(res.status, 200);
+  assert.equal(res.body.user.username, 'meuser');
+  assert.equal(res.body.user.password_hash, undefined);
+});
+
+// ---------------- 空间 / 文档 / 权限 ----------------
+test('空间 / 文档 / 权限 完整链路', async () => {
+  const a = await reg('owner1');
+  const tokenA = a.body.token;
+
+  const sp = await request(app).post('/api/spaces').set(auth(tokenA)).send({ name: '研发空间', description: 'x' });
+  assert.equal(sp.status, 201);
+  const spaceId = sp.body.space.id;
+
+  const b = await reg('viewer1');
+  const tokenB = b.body.token;
+  const noMember = await request(app).get(`/api/spaces/${spaceId}`).set(auth(tokenB));
+  assert.equal(noMember.status, 403);
+
+  const add = await request(app).post(`/api/spaces/${spaceId}/members`).set(auth(tokenA))
+    .send({ username: 'viewer1', role: 'viewer' });
+  assert.equal(add.status, 201);
+
+  const denied = await request(app).post(`/api/spaces/${spaceId}/documents`).set(auth(tokenB))
+    .send({ title: '机密', content: 'haha' });
+  assert.equal(denied.status, 403);
+
+  const doc = await request(app).post(`/api/spaces/${spaceId}/documents`).set(auth(tokenA))
+    .send({ title: '设计文档', content: '# 标题\n正文内容 hello' });
+  assert.equal(doc.status, 201);
+  const docId = doc.body.document.id;
+
+  const read = await request(app).get(`/api/spaces/${spaceId}/documents/${docId}`).set(auth(tokenB));
+  assert.equal(read.status, 200);
+  assert.equal(read.body.document.title, '设计文档');
+  // 单篇文档接口应回传调用者角色
+  assert.equal(read.body.role, 'viewer');
+
+  const search = await request(app).get(`/api/search?q=${encodeURIComponent('hello')}`).set(auth(tokenB));
+  assert.equal(search.status, 200);
+  assert.ok(search.body.results.length >= 1);
+
+  const upd = await request(app).put(`/api/spaces/${spaceId}/documents/${docId}`).set(auth(tokenA))
+    .send({ title: '设计文档v2', content: 'updated' });
+  assert.equal(upd.status, 200);
+  assert.equal(upd.body.document.title, '设计文档v2');
+
+  const del = await request(app).delete(`/api/spaces/${spaceId}/documents/${docId}`).set(auth(tokenA));
+  assert.equal(del.status, 200);
+});
+
+test('成员(member)可创建并编辑文档', async () => {
+  const owner = await reg('mowner');
+  const space = await request(app).post('/api/spaces').set(auth(owner.body.token)).send({ name: 'S' });
+  const sid = space.body.space.id;
+  const mem = await reg('mmember');
+  await request(app).post(`/api/spaces/${sid}/members`).set(auth(owner.body.token))
+    .send({ username: 'mmember', role: 'member' });
+  const create = await request(app).post(`/api/spaces/${sid}/documents`).set(auth(mem.body.token))
+    .send({ title: '成员文档', content: 'abc' });
+  assert.equal(create.status, 201);
+  const did = create.body.document.id;
+  const upd = await request(app).put(`/api/spaces/${sid}/documents/${did}`).set(auth(mem.body.token))
+    .send({ title: '成员文档改', content: 'xyz' });
+  assert.equal(upd.status, 200);
+  assert.equal(upd.body.document.title, '成员文档改');
+});
+
+test('只读(viewer)不能更新 / 删除文档 (403)', async () => {
+  const owner = await reg('vowner');
+  const space = await request(app).post('/api/spaces').set(auth(owner.body.token)).send({ name: 'S' });
+  const sid = space.body.space.id;
+  const doc = await request(app).post(`/api/spaces/${sid}/documents`).set(auth(owner.body.token))
+    .send({ title: 'D', content: 'c' });
+  const did = doc.body.document.id;
+  const viewer = await reg('vonly');
+  await request(app).post(`/api/spaces/${sid}/members`).set(auth(owner.body.token))
+    .send({ username: 'vonly', role: 'viewer' });
+  const upd = await request(app).put(`/api/spaces/${sid}/documents/${did}`).set(auth(viewer.body.token))
+    .send({ title: 'x', content: 'y' });
+  assert.equal(upd.status, 403);
+  const del = await request(app).delete(`/api/spaces/${sid}/documents/${did}`).set(auth(viewer.body.token));
+  assert.equal(del.status, 403);
+});
+
+test('文档标题为空更新被拒 (400)', async () => {
+  const owner = await reg('emptyowner');
+  const space = await request(app).post('/api/spaces').set(auth(owner.body.token)).send({ name: 'S' });
+  const sid = space.body.space.id;
+  const doc = await request(app).post(`/api/spaces/${sid}/documents`).set(auth(owner.body.token))
+    .send({ title: 'D', content: 'c' });
+  const did = doc.body.document.id;
+  const upd = await request(app).put(`/api/spaces/${sid}/documents/${did}`).set(auth(owner.body.token))
+    .send({ title: '   ', content: 'y' });
+  assert.equal(upd.status, 400);
+});
+
+test('不存在的文档返回 404', async () => {
+  const owner = await reg('nfowner');
+  const space = await request(app).post('/api/spaces').set(auth(owner.body.token)).send({ name: 'S' });
+  const sid = space.body.space.id;
+  const res = await request(app).get(`/api/spaces/${sid}/documents/999999`).set(auth(owner.body.token));
+  assert.equal(res.status, 404);
+});
+
+test('非空间成员不能添加成员 (403)', async () => {
+  const owner = await reg('addowner');
+  const space = await request(app).post('/api/spaces').set(auth(owner.body.token)).send({ name: 'S' });
+  const sid = space.body.space.id;
+  const outsider = await reg('outsider');
+  const res = await request(app).post(`/api/spaces/${sid}/members`).set(auth(outsider.body.token))
+    .send({ username: 'outsider', role: 'viewer' });
+  assert.equal(res.status, 403);
+});
+
+test('非法角色添加成员被拒 (400)', async () => {
+  const owner = await reg('badroleowner');
+  const space = await request(app).post('/api/spaces').set(auth(owner.body.token)).send({ name: 'S' });
+  const sid = space.body.space.id;
+  await reg('targetuser');
+  const res = await request(app).post(`/api/spaces/${sid}/members`).set(auth(owner.body.token))
+    .send({ username: 'targetuser', role: 'king' });
+  assert.equal(res.status, 400);
+});
+
+test('不能移除 / 删除空间所有者', async () => {
+  const owner = await reg('rmowner');
+  const space = await request(app).post('/api/spaces').set(auth(owner.body.token)).send({ name: 'S' });
+  const sid = space.body.space.id;
+  const admin = await reg('rmadmin');
+  await request(app).post(`/api/spaces/${sid}/members`).set(auth(owner.body.token))
+    .send({ username: 'rmadmin', role: 'admin' });
+  const res = await request(app).delete(`/api/spaces/${sid}/members/${owner.body.user.id}`).set(auth(admin.body.token));
+  assert.equal(res.status, 400);
+});
+
+test('删除空间级联删除其文档', async () => {
+  const owner = await reg('cascadeowner');
+  const space = await request(app).post('/api/spaces').set(auth(owner.body.token)).send({ name: 'S' });
+  const sid = space.body.space.id;
+  await request(app).post(`/api/spaces/${sid}/documents`).set(auth(owner.body.token))
+    .send({ title: 'D1', content: 'c' });
+  await request(app).post(`/api/spaces/${sid}/documents`).set(auth(owner.body.token))
+    .send({ title: 'D2', content: 'c' });
+  const del = await request(app).delete(`/api/spaces/${sid}`).set(auth(owner.body.token));
+  assert.equal(del.status, 200);
+  const cnt = db.prepare('SELECT COUNT(*) AS c FROM documents WHERE space_id = ?').get(sid).c;
+  assert.equal(cnt, 0);
+});
+
+test('非所有者不能删除空间 (403)', async () => {
+  const owner = await reg('delowner');
+  const space = await request(app).post('/api/spaces').set(auth(owner.body.token)).send({ name: 'S' });
+  const sid = space.body.space.id;
+  const admin = await reg('deladmin');
+  await request(app).post(`/api/spaces/${sid}/members`).set(auth(owner.body.token))
+    .send({ username: 'deladmin', role: 'admin' });
+  const res = await request(app).delete(`/api/spaces/${sid}`).set(auth(admin.body.token));
+  assert.equal(res.status, 403);
+});
+
+test('搜索仅返回自己可访问空间的文档（隔离）', async () => {
+  const a = await reg('searchA');
+  const sa = await request(app).post('/api/spaces').set(auth(a.body.token)).send({ name: 'SA' });
+  const saId = sa.body.space.id;
+  await request(app).post(`/api/spaces/${saId}/documents`).set(auth(a.body.token))
+    .send({ title: 'A的秘密', content: 'secret-A' });
+  const b = await reg('searchB');
+  const sb = await request(app).post('/api/spaces').set(auth(b.body.token)).send({ name: 'SB' });
+  const sbId = sb.body.space.id;
+  await request(app).post(`/api/spaces/${sbId}/documents`).set(auth(b.body.token))
+    .send({ title: 'B的文档', content: 'secret-B' });
+  const res = await request(app).get(`/api/search?q=${encodeURIComponent('secret')}`).set(auth(b.body.token));
+  assert.equal(res.status, 200);
+  const titles = res.body.results.map((r) => r.title);
+  assert.ok(!titles.includes('A的秘密'));
+  assert.ok(titles.includes('B的文档'));
+});
+
+// ---------------- 后台管理 ----------------
+test('后台：统计 / 用户列表 / 封禁', async () => {
+  db.prepare('INSERT INTO users (username, email, password_hash, role) VALUES (?, ?, ?, ?)')
+    .run('root', 'root@example.com', hashPassword('root123'), 'admin');
+  const admin = await login('root', 'root123');
+  assert.equal(admin.status, 200);
+  const tokenAdmin = admin.body.token;
+  const h = auth(tokenAdmin);
+
+  const stats = await request(app).get('/api/admin/stats').set(h);
+  assert.equal(stats.status, 200);
+  assert.ok(stats.body.stats.users >= 1);
+
+  const users = await request(app).get('/api/admin/users').set(h);
+  assert.equal(users.status, 200);
+
+  const a = await reg('plainuser');
+  const noAdmin = await request(app).get('/api/admin/stats').set(auth(a.body.token));
+  assert.equal(noAdmin.status, 403);
+
+  const ban = await request(app).patch(`/api/admin/users/${a.body.user.id}/ban`).set(h).send({ banned: true });
+  assert.equal(ban.status, 200);
+  assert.equal(ban.body.status, 'banned');
+
+  const bannedLogin = await login('plainuser', 'pass123');
+  assert.equal(bannedLogin.status, 403);
+});
+
+test('管理员账号不可被封禁 (400)', async () => {
+  db.prepare('INSERT INTO users (username, email, password_hash, role) VALUES (?, ?, ?, ?)')
+    .run('root2', 'root2@example.com', hashPassword('root123'), 'admin');
+  const admin = await login('root2', 'root123');
+  const h = auth(admin.body.token);
+  const victim = await reg('willbeadmin');
+  // 先把它升为管理员
+  db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(victim.body.user.id);
+  const res = await request(app).patch(`/api/admin/users/${victim.body.user.id}/ban`).set(h).send({ banned: true });
+  assert.equal(res.status, 400);
+});
+
+test('未匹配 API 路由返回 JSON 404', async () => {
+  const res = await request(app).get('/api/this/route/does/not/exist');
+  assert.equal(res.status, 404);
+  assert.equal(typeof res.body.error, 'string');
+});

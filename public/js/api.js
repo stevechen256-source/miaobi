@@ -1,0 +1,51 @@
+// 前端 API 封装：自动携带 JWT，统一错误处理
+const TOKEN_KEY = 'miaobi_token';
+
+export function getToken() { return localStorage.getItem(TOKEN_KEY); }
+export function setToken(t) { localStorage.setItem(TOKEN_KEY, t); }
+export function clearToken() { localStorage.removeItem(TOKEN_KEY); }
+
+async function request(method, path, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  const token = getToken();
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  const res = await fetch(path, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data = null;
+  try { data = await res.json(); } catch { /* 可能无 body */ }
+  if (!res.ok) {
+    const err = new Error((data && data.error) || `请求失败 (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export const api = {
+  // 鉴权
+  register: (u) => request('POST', '/api/auth/register', u),
+  login: (u) => request('POST', '/api/auth/login', u),
+  me: () => request('GET', '/api/auth/me'),
+  // 空间
+  listSpaces: () => request('GET', '/api/spaces'),
+  createSpace: (b) => request('POST', '/api/spaces', b),
+  getSpace: (id) => request('GET', `/api/spaces/${id}`),
+  addMember: (id, b) => request('POST', `/api/spaces/${id}/members`, b),
+  removeMember: (id, uid) => request('DELETE', `/api/spaces/${id}/members/${uid}`),
+  deleteSpace: (id) => request('DELETE', `/api/spaces/${id}`),
+  // 文档
+  listDocs: (sid) => request('GET', `/api/spaces/${sid}/documents`),
+  createDoc: (sid, b) => request('POST', `/api/spaces/${sid}/documents`, b),
+  getDoc: (sid, did) => request('GET', `/api/spaces/${sid}/documents/${did}`),
+  updateDoc: (sid, did, b) => request('PUT', `/api/spaces/${sid}/documents/${did}`, b),
+  deleteDoc: (sid, did) => request('DELETE', `/api/spaces/${sid}/documents/${did}`),
+  search: (q) => request('GET', `/api/search?q=${encodeURIComponent(q)}`),
+  // 后台
+  adminUsers: () => request('GET', '/api/admin/users'),
+  adminBan: (id, banned) => request('PATCH', `/api/admin/users/${id}/ban`, { banned }),
+  adminSpaces: () => request('GET', '/api/admin/spaces'),
+  adminStats: () => request('GET', '/api/admin/stats'),
+};
