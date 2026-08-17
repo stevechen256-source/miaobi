@@ -4,6 +4,7 @@
 > 主工程师/项目总监：WorkBuddy（小海搭档）｜执行团队：本机 Open Code 免费 AI 军团
 > 技术栈：Node.js + Express + better-sqlite3（零配置自包含）+ jsonwebtoken + bcryptjs + 原生 ES Module 前端
 > 运行方式：`npm install && npm start` → http://localhost:3000
+> **交付态：✅ 已完成并通过最终验收（25/25 测试 + 默认端口 3000 端到端全绿）。详见 `交付报告.md`。**
 
 ## ⚠️ 执行方式变更（关键）
 
