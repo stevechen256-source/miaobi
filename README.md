@@ -9,7 +9,7 @@
 
 一个开箱即用的团队知识沉淀与协作文档平台：注册登录 → 建工作空间 → 拉成员分角色 → 写 Markdown 文档 → 实时协作 → 全文搜索 → 文件分享 → 后台管理。后端 Node + Express + SQLite，前端原生 ES Module SPA，**零构建、零外部服务依赖、自包含**。
 
-> 本项目源于「超级项目提示词_OpenCode磨合」：由本机 Open Code 免费 AI 军团按需求书实现（T2 版本历史 / T3 WebSocket 实时协作 / T4 文件与公开分享由 Open Code 完成），主 Agent 负责拆解需求书、集成修复与最终验收；进度看板见 `PLAN.md`。
+适合小型团队、个人知识库或作为私有化部署的协作文档底座：单文件数据库、一条命令启动、可随时备份迁移。
 
 ## ✨ 特性
 
@@ -62,7 +62,6 @@ npm start       # 默认 http://localhost:3000
 ```
 miaobi/
 ├── package.json
-├── PLAN.md                  # 项目进度看板与磨合纪律
 ├── LICENSE                  # MIT
 ├── CHANGELOG.md
 ├── .github/workflows/ci.yml # GitHub Actions CI
@@ -160,4 +159,4 @@ npm test     # 运行 test/api.test.js（node --test）
 
 ## 📄 License
 
-[MIT](LICENSE) © 2026 WorkBuddy
+[MIT](LICENSE) © 2026 stevechen256-source
