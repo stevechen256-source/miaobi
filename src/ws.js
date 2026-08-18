@@ -108,7 +108,7 @@ function handleMessage(ws, message, spaceId, userId) {
     const { docId, content, title } = message;
     const senderInfo = connectionUsers.get(ws);
     const by = senderInfo ? { id: senderInfo.userId, username: senderInfo.username } : { id: userId, username: 'unknown' };
-    broadcastDoc(spaceId, { docId, content, title, by }, ws);
+    broadcastDoc(spaceId, { type: 'doc', docId, content, title, by }, ws);
   } else if (type === 'ping') {
     ws.send(JSON.stringify({ type: 'pong' }));
   }

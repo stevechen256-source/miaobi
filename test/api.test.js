@@ -7,6 +7,8 @@ process.env.JWT_SECRET = 'test-secret-miaobi';
 
 const app = (await import('../src/server.js')).default;
 const db = (await import('../src/db.js')).default;
+const { attachWs } = await import('../src/ws.js');
+const { WebSocket } = await import('ws');
 const { hashPassword } = await import('../src/auth.js');
 const request = (await import('supertest')).default;
 
@@ -439,12 +441,23 @@ test('未匹配 API 路由返回 JSON 404', async () => {
 // ---------------- WebSocket 实时协作 ----------------
 test('WS: 两成员连接同一空间后收到 presence', async () => {
   const { createServer } = await import('node:http');
+
+  const wa = await reg('wsalice');
+  const wb = await reg('wsbob');
+  const aToken = wa.body.token;
+  const bToken = wb.body.token;
+
+  const sp = await request(app).post('/api/spaces').set(auth(aToken)).send({ name: '协作空间', description: 'x' });
+  const spaceId = sp.body.space.id;
+  await request(app).post(`/api/spaces/${spaceId}/members`).set(auth(aToken))
+    .send({ username: 'wsbob', role: 'member' });
+
   const srv = createServer(app);
   attachWs(srv, db);
   await new Promise(r => srv.listen(0, r));
   const port = srv.address().port;
 
-  const wsA = new WebSocket('ws://127.0.0.1:' + port + '/ws?token=' + aToken + '&spaceId=' + spaceId);
+const wsA = new WebSocket('ws://127.0.0.1:' + port + '/ws?token=' + aToken + '&spaceId=' + spaceId);
   const wsB = new WebSocket('ws://127.0.0.1:' + port + '/ws?token=' + bToken + '&spaceId=' + spaceId);
 
   await new Promise((resolve) => {
@@ -483,9 +496,19 @@ test('WS: 两成员连接同一空间后收到 presence', async () => {
   wsB.close();
   srv.close();
 });
-
 test('WS: A 编辑文档，B 收到 doc 消息', async () => {
   const { createServer } = await import('node:http');
+
+  const wa = await reg('wsdoc1');
+  const wb = await reg('wsdoc2');
+  const aToken = wa.body.token;
+  const bToken = wb.body.token;
+
+  const sp = await request(app).post('/api/spaces').set(auth(aToken)).send({ name: '编辑测试空间', description: 'x' });
+  const spaceId = sp.body.space.id;
+  await request(app).post(`/api/spaces/${spaceId}/members`).set(auth(aToken))
+    .send({ username: 'wsdoc2', role: 'member' });
+
   const srv = createServer(app);
   attachWs(srv, db);
   await new Promise(r => srv.listen(0, r));
@@ -515,30 +538,40 @@ test('WS: A 编辑文档，B 收到 doc 消息', async () => {
   assert.equal(docMsgToB.content, '# 标题\n远程内容', 'content 应正确');
   assert.equal(docMsgToB.title, '测试文档', 'title 应正确');
   assert.ok(docMsgToB.by, '应有 by 字段');
-  assert.equal(docMsgToB.by.username, 'alice', 'by.username 应为 alice');
+  assert.equal(docMsgToB.by.username, 'wsdoc1', 'by.username 应为 wsdoc1');
 
   wsA.close();
   wsB.close();
   srv.close();
 });
-
 test('WS: 非成员 token 连接被关闭', async () => {
   const { createServer } = await import('node:http');
+
+  const insider = await reg('wsinside');
+  const outsider = await reg('wsoutside');
+  const insideToken = insider.body.token;
+  const outsideToken = outsider.body.token;
+
+  // insider 创建空间
+  const sp = await request(app).post('/api/spaces').set(auth(insideToken)).send({ name: '测试空间', description: 'x' });
+  const spaceId = sp.body.space.id;
+  // 显式添加 insider 为成员（确保存在）
+  await request(app).post(`/api/spaces/${spaceId}/members`).set(auth(insideToken))
+    .send({ username: 'wsinside', role: 'member' });
+
   const srv = createServer(app);
   attachWs(srv, db);
   await new Promise(r => srv.listen(0, r));
   const port = srv.address().port;
 
-  const ws = new WebSocket('ws://127.0.0.1:' + port + '/ws?token=' + fakeToken + '&spaceId=' + spaceId);
+  const ws = new WebSocket('ws://127.0.0.1:' + port + '/ws?token=' + outsideToken + '&spaceId=' + spaceId);
 
   await new Promise(r => {
-    ws.onclose = r;
+    ws.onclose = () => r();
     setTimeout(r, 5000); // 最多等待 5s
   });
 
-  assert.ok(ws.closeCalled || ws.readyState === ws.CLOSED, '连接应被关闭');
-  // ws 关闭码应为 4001
-  // 注：ws.closeCode() 在 onclose 后可用
+  assert.equal(ws.readyState, ws.CLOSED, '连接应被关闭');
 
   srv.close();
 });
