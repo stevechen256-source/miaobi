@@ -255,10 +255,11 @@ async function openSpace(id) {
   await loadSpaces();
   const data = await guard(() => api.getSpace(id));
   if (!data) return;
+  state.role = data.role;
   renderSpace(data);
 }
 
-function renderSpace(data) {
+async function renderSpace(data) {
   const { space, role, members } = data;
   const canManage = (role === 'owner' || role === 'admin');
   const canWrite = (role === 'owner' || role === 'admin' || role === 'member');
@@ -270,6 +271,13 @@ function renderSpace(data) {
         ${role === 'owner' ? '<button class="btn btn-danger btn-sm" id="del-space">删除空间</button>' : ''}
       </div>
       <p style="color:var(--muted);margin:0">${escapeHtml(space.description || '暂无简介')} · 你的角色：<b>${ROLE_LABEL[role]}</b></p>
+      ${canManage ? `
+        <div style="margin-top:8px">
+          <label style="font-size:12px;color:var(--muted)">公开分享</label>
+          <input type="checkbox" id="share-switch" ${role === 'owner' ? 'checked' : ''} disabled style="margin-left:4px">
+          <span style="color:var(--muted);font-size:12px; margin-left:4px" id="share-status">已关闭</span>
+        </div>
+      ` : ''}
     </div>
     <div class="panel">
       <div class="spread"><h3>成员（${members.length}）</h3>${canManage ? '<button class="btn btn-primary btn-sm" id="add-member">+ 添加成员</button>' : ''}</div>
@@ -292,6 +300,10 @@ function renderSpace(data) {
     <div class="panel">
       <div class="spread"><h3>文档</h3>${canWrite ? '<button class="btn btn-primary btn-sm" id="new-doc">+ 新建文档</button>' : ''}</div>
       <div id="doc-list"><p class="muted" style="color:var(--muted)">加载中…</p></div>
+    </div>
+    <div class="panel">
+      <div class="spread"><h3>文件</h3><input type="file" id="file-upload" style="display:none"><button class="btn btn-primary btn-sm" style="margin-right:4px" id="upload-btn">上传</button></div>
+      <div id="file-list"><p class="muted" style="color:var(--muted)">加载中…</p></div>
     </div>
   `;
   content.innerHTML = html;
@@ -369,6 +381,33 @@ function renderSpace(data) {
   }
 
   loadDocs(space.id);
+
+  // 文件上传按钮
+  $('#upload-btn').addEventListener('click', () => $('#file-upload').click());
+  $('#file-upload').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const res = await guard(() => api.uploadFile(space.id, file));
+    if (!res) return;
+    toast('文件上传成功');
+    loadFiles(space.id);
+    e.target.value = '';
+  });
+
+  // 公开分享开关
+  const shareData = await guard(() => api.getShare(space.id));
+  if (shareData) {
+    updateShareUI(shareData.enabled, shareData.shareToken);
+  }
+  $('#share-switch').addEventListener('change', async (e) => {
+    const enabled = e.target.checked;
+    const res = await guard(() => api.setShare(space.id, enabled));
+    if (!res) {
+      e.target.checked = !e.target.checked; // revert
+      return;
+    }
+    updateShareUI(res.enabled, res.shareToken);
+  });
 }
 
 async function loadDocs(sid) {
@@ -387,6 +426,50 @@ async function loadDocs(sid) {
   $$('#doc-list li').forEach((li) => {
     li.addEventListener('click', () => openDoc(sid, Number(li.dataset.doc)));
   });
+}
+
+async function loadFiles(sid) {
+  const data = await guard(() => api.listFiles(sid));
+  const box = $('#file-list');
+  if (!data || !box) return;
+  const role = state.role;
+  if (data.files.length === 0) {
+    box.innerHTML = '<p class="muted" style="color:var(--muted)">还没有文件。</p>';
+    return;
+  }
+  box.innerHTML = `<ul class="list">${data.files.map((f) => `
+    <li data-fid="${f.id}" style="display:flex;align-items:center;justify-content:space-between">
+      <span>${escapeHtml(f.original_name)} <span class="muted" style="color:var(--muted);font-size:12px">· ${escapeHtml(f.uploader_name || '未知')} · ${f.size} 字节</span></span>
+      <span>${role === 'owner' || role === 'admin' || f.uploader_id === state.user.id ? `<button class="btn btn-sm btn-danger">删除</button>` : ''}</span>
+    </li>`).join('')}</ul>`;
+  $$('#file-list li').forEach((li) => {
+    li.addEventListener('click', () => {
+      const fid = Number(li.dataset.fid);
+    });
+    const delBtn = li.querySelector('button');
+    if (delBtn) {
+      delBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!confirm('确定删除该文件？')) return;
+        const res = await guard(() => api.deleteFile(sid, Number(li.dataset.fid)));
+        if (!res) return;
+        toast('文件已删除');
+        loadFiles(sid);
+      });
+    }
+  });
+}
+
+function updateShareUI(enabled, shareToken) {
+  const switchEl = $('#share-switch');
+  const statusEl = $('#share-status');
+  if (enabled && shareToken) {
+    switchEl.checked = true;
+    statusEl.textContent = `分享链接: <a href="/p/${shareToken}" target="_blank" style="color:var(--brand);text-decoration:underline">/p/${shareToken}</a>`;
+  } else {
+    switchEl.checked = false;
+    statusEl.textContent = '已关闭';
+  }
 }
 
 // ---------------- 文档编辑器 ----------------

@@ -575,3 +575,163 @@ test('WS: 非成员 token 连接被关闭', async () => {
 
   srv.close();
 });
+
+// ---------------- 文件上传与下载 ----------------
+
+test('上传文件', async () => {
+  const a = await reg('up_owner1');
+  const tokenA = a.body.token;
+
+  const sp = await request(app).post('/api/spaces').set(auth(tokenA)).send({ name: '测试空间', description: 'x' });
+  assert.equal(sp.status, 201);
+  const spaceId = sp.body.space.id;
+
+  const buf = Buffer.from('hello world');
+  const up = await request(app).post(`/api/spaces/${spaceId}/files`).set(auth(tokenA)).attach('file', buf, 'a.txt');
+  assert.ok(up.status >= 200, `期望 200/201，实际 ${up.status}`);
+  const list = await request(app).get(`/api/spaces/${spaceId}/files`).set(auth(tokenA));
+  assert.equal(list.status, 200);
+  assert.ok(list.body.files.length >= 1);
+  const f = list.body.files[list.body.files.length - 1];
+  assert.equal(f.original_name, 'a.txt');
+  assert.ok(f.download_url !== undefined);
+
+  const dl = await request(app).get(`/api/files/${f.id}/download`).set(auth(tokenA));
+  assert.equal(dl.status, 200);
+  assert.ok(dl.text.includes('hello world'));
+});
+
+test('viewer 上传被拒 (403)', async () => {
+  const owner = await reg('fileowner1');
+  const ownerToken = owner.body.token;
+
+  const sp = await request(app).post('/api/spaces').set(auth(ownerToken)).send({ name: 'S' });
+  const spaceId = sp.body.space.id;
+
+  const viewer = await reg('fileviewer1');
+  const viewerToken = viewer.body.token;
+  await request(app).post(`/api/spaces/${spaceId}/members`).set(auth(ownerToken)).send({ username: 'fileviewer1', role: 'viewer' });
+
+  const buf = Buffer.from('x');
+  const res = await request(app).post(`/api/spaces/${spaceId}/files`).set(auth(viewerToken)).attach('file', buf, 'x.txt');
+  assert.equal(res.status, 403);
+});
+
+test('非成员上传被拒 (403)', async () => {
+  const a = await reg('nonmem_owner');
+  const tokenA = a.body.token;
+
+  const sp = await request(app).post('/api/spaces').set(auth(tokenA)).send({ name: 'S' });
+  const spaceId = sp.body.space.id;
+
+  const b = await reg('nonmem_outsider');
+  const tokenB = b.body.token;
+  const buf = Buffer.from('x');
+  const res = await request(app).post(`/api/spaces/${spaceId}/files`).set(auth(tokenB)).attach('file', buf, 'x.txt');
+  assert.equal(res.status, 403);
+});
+
+test('DELETE 权限：非 owner/admin/上传者 403', async () => {
+  const a = await reg('del_owner');
+  const tokenA = a.body.token;
+
+  const sp = await request(app).post('/api/spaces').set(auth(tokenA)).send({ name: 'S' });
+  const spaceId = sp.body.space.id;
+  const buf = Buffer.from('x');
+  const up = await request(app).post(`/api/spaces/${spaceId}/files`).set(auth(tokenA)).attach('file', buf, 'x.txt');
+  const fId = up.body.file.id;
+
+  const b = await reg('del_admin');
+  const tokenB = b.body.token;
+  await request(app).post(`/api/spaces/${spaceId}/members`).set(auth(tokenA)).send({ username: 'del_admin', role: 'admin' });
+  const resB = await request(app).delete(`/api/spaces/${spaceId}/files/${fId}`).set(auth(tokenB));
+  assert.equal(resB.status, 200);
+
+  const c = await reg('del_member');
+  const tokenC = c.body.token;
+  await request(app).post(`/api/spaces/${spaceId}/members`).set(auth(tokenA)).send({ username: 'del_member', role: 'member' });
+  const up2 = await request(app).post(`/api/spaces/${spaceId}/files`).set(auth(tokenA)).attach('file', buf, 'y.txt');
+  const fId2 = up2.body.file.id;
+  const resC = await request(app).delete(`/api/spaces/${spaceId}/files/${fId2}`).set(auth(tokenC));
+  assert.equal(resC.status, 403);
+});
+
+test('上传者自身可删除', async () => {
+  const a = await reg('del_uploader');
+  const tokenA = a.body.token;
+
+  const sp = await request(app).post('/api/spaces').set(auth(tokenA)).send({ name: 'S' });
+  const spaceId = sp.body.space.id;
+  const buf = Buffer.from('x');
+  const up = await request(app).post(`/api/spaces/${spaceId}/files`).set(auth(tokenA)).attach('file', buf, 'x.txt');
+  const fId = up.body.file.id;
+  const res = await request(app).delete(`/api/spaces/${spaceId}/files/${fId}`).set(auth(tokenA));
+  assert.equal(res.status, 200);
+});
+
+// ---------------- 空间公开分享 ----------------
+
+test('owner 开 share 返回 token', async () => {
+  const a = await reg('shareowner');
+  const tokenA = a.body.token;
+
+  const sp = await request(app).post('/api/spaces').set(auth(tokenA)).send({ name: '分享测试', description: 'x' });
+  const spaceId = sp.body.space.id;
+
+  const res = await request(app).post(`/api/spaces/${spaceId}/share`).set(auth(tokenA)).send({ enabled: true });
+  assert.equal(res.status, 200);
+  assert.ok(res.body.share.shareToken);
+  assert.ok(res.body.share.publicUrl);
+  assert.equal(res.body.share.enabled, true);
+});
+
+test('无 token 访问 /api/public/:token/space 404', async () => {
+  const res = await request(app).get('/api/public/invalid-token/space');
+  assert.equal(res.status, 404);
+});
+
+test('用 token 访问返回文档列表', async () => {
+  const a = await reg('sharepub_owner');
+  const tokenA = a.body.token;
+
+  const sp = await request(app).post('/api/spaces').set(auth(tokenA)).send({ name: '内容库', description: '测试' });
+  const spaceId = sp.body.space.id;
+  await request(app).post(`/api/spaces/${spaceId}/documents`).set(auth(tokenA)).send({ title: '公开文档', content: '# 测试' });
+
+  const share = await request(app).post(`/api/spaces/${spaceId}/share`).set(auth(tokenA)).send({ enabled: true });
+  assert.equal(share.status, 200);
+  const shareToken = share.body.share.shareToken;
+  assert.ok(shareToken);
+
+  const res = await request(app).get(`/api/public/${shareToken}/space`);
+  assert.equal(res.status, 200);
+  assert.ok(res.body.name);
+  assert.ok(Array.isArray(res.body.documents));
+  assert.ok(Array.isArray(res.body.files));
+  assert.ok(res.body.documents.length >= 1);
+});
+
+test('停用后 404', async () => {
+  const a = await reg('shareowner2');
+  const tokenA = a.body.token;
+
+  const sp = await request(app).post('/api/spaces').set(auth(tokenA)).send({ name: '将关闭', description: 'x' });
+  const spaceId = sp.body.space.id;
+  await request(app).post(`/api/spaces/${spaceId}/share`).set(auth(tokenA)).send({ enabled: true });
+
+  await request(app).post(`/api/spaces/${spaceId}/share`).set(auth(tokenA)).send({ enabled: false });
+
+  const res = await request(app).get(`/api/public/${tokenA}/space`);
+  assert.equal(res.status, 404);
+});
+
+test('超大文件（>10MB）被拒', async () => {
+  const a = await reg('bigfile_owner');
+  const tokenA = a.body.token;
+
+  const sp = await request(app).post('/api/spaces').set(auth(tokenA)).send({ name: 'S' });
+  const spaceId = sp.body.space.id;
+  const bigBuf = Buffer.alloc(11 * 1024 * 1024 + 1);
+  const res = await request(app).post(`/api/spaces/${spaceId}/files`).set(auth(tokenA)).attach('file', bigBuf, 'big.txt');
+  assert.equal(res.status, 413, `期望 413，实际 ${res.status}`);
+});

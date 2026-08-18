@@ -2,6 +2,7 @@ import { Router } from 'express';
 import db from '../db.js';
 import { authenticate } from '../middleware.js';
 import { spaceRole, canManageMembers, canDeleteSpace } from '../acl.js';
+import { randomBytes } from 'crypto';
 
 export const router = Router();
 
@@ -133,6 +134,38 @@ router.delete('/:id', authenticate, (req, res) => {
   }
   db.prepare('DELETE FROM spaces WHERE id = ?').run(spaceId);
   return res.json({ ok: true });
+});
+
+// 空间分享开关
+router.post('/:id/share', authenticate, (req, res) => {
+  const spaceId = Number(req.params.id);
+  const role = spaceRole(spaceId, req.user.sub);
+  if (!role) return res.status(403).json({ error: '你不是该空间成员' });
+  if (role !== 'owner' && role !== 'admin') {
+    return res.status(403).json({ error: '仅空间所有者/管理员可管理分享' });
+  }
+  const { enabled } = req.body || {};
+  if (enabled === true) {
+    const existing = db.prepare('SELECT share_token FROM spaces WHERE id = ?').get(spaceId);
+    if (existing && existing.share_token) {
+      return res.json({ share: { enabled: true, shareToken: existing.share_token, publicUrl: '/p/' + existing.share_token } });
+    }
+    const token = randomBytes(12).toString('hex');
+    db.prepare('UPDATE spaces SET share_token = ?, is_public = 1 WHERE id = ?').run(token, spaceId);
+    return res.json({ share: { enabled: true, shareToken: token, publicUrl: '/p/' + token } });
+  } else {
+    db.prepare('UPDATE spaces SET share_token = NULL, is_public = 0 WHERE id = ?').run(spaceId);
+    return res.json({ share: { enabled: false, shareToken: null, publicUrl: null } });
+  }
+});
+
+router.get('/:id/share', authenticate, (req, res) => {
+  const spaceId = Number(req.params.id);
+  const role = spaceRole(spaceId, req.user.sub);
+  if (!role) return res.status(403).json({ error: '你不是该空间成员' });
+  const space = db.prepare('SELECT share_token, is_public FROM spaces WHERE id = ?').get(spaceId);
+  if (!space) return res.status(404).json({ error: '空间不存在' });
+  return res.json({ share: { enabled: space.is_public === 1, shareToken: space.share_token, publicUrl: space.share_token ? '/p/' + space.share_token : null } });
 });
 
 export default router;

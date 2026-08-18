@@ -9,6 +9,8 @@ import { router as authRouter } from './routes/auth.js';
 import { router as spacesRouter } from './routes/spaces.js';
 import { router as documentsRouter } from './routes/documents.js';
 import { router as adminRouter } from './routes/admin.js';
+import { router as filesRouter } from './routes/files.js';
+import { router as publicRouter } from './routes/public.js';
 
 const app = express();
 
@@ -16,8 +18,12 @@ app.use(express.json({ limit: '2mb' }));
 
 app.use('/api/auth', authRouter);
 app.use('/api/spaces', spacesRouter);
-app.use('/api', documentsRouter); // 含 /spaces/:sid/documents 与 /search
+app.use('/api', documentsRouter);
 app.use('/api/admin', adminRouter);
+app.use('/api', filesRouter);
+
+app.use('/api/public', publicRouter);
+app.use('/p', publicRouter);
 
 app.get('/api/health', (req, res) => res.json({ ok: true, time: new Date().toISOString() }));
 
@@ -29,8 +35,11 @@ app.use(express.static(PUBLIC_DIR));
 // SPA 兜底：非 /api 请求一律返回 index.html
 app.get(/^\/(?!api).*/, (req, res) => res.sendFile(PUBLIC_DIR + '/index.html'));
 
-// 兜底错误处理
+// 兜底错误处理（含 multer 文件大小限制 → 413）
 app.use((err, req, res, _next) => {
+  if (err && err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({ error: '文件超过大小限制（10MB）' });
+  }
   console.error('[server error]', err);
   res.status(500).json({ error: '服务器内部错误' });
 });
