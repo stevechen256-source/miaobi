@@ -44,6 +44,10 @@ export const api = {
   updateDoc: (sid, did, b) => request('PUT', `/api/spaces/${sid}/documents/${did}`, b),
   deleteDoc: (sid, did) => request('DELETE', `/api/spaces/${sid}/documents/${did}`),
   search: (q) => request('GET', `/api/search?q=${encodeURIComponent(q)}`),
+  // 版本历史
+  listVersions: (sid, did) => request('GET', `/api/spaces/${sid}/documents/${did}/versions`),
+  getVersion: (sid, did, vid) => request('GET', `/api/spaces/${sid}/documents/${did}/versions/${vid}`),
+  restoreVersion: (sid, did, vid) => request('POST', `/api/spaces/${sid}/documents/${did}/versions/${vid}/restore`),
   // 后台
   adminUsers: () => request('GET', '/api/admin/users'),
   adminBan: (id, banned) => request('PATCH', `/api/admin/users/${id}/ban`, { banned }),

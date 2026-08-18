@@ -246,6 +246,71 @@ test('非所有者不能删除空间 (403)', async () => {
   assert.equal(res.status, 403);
 });
 
+test('版本历史基础功能', async () => {
+  const owner = await reg('verowner');
+  const space = await request(app).post('/api/spaces').set(auth(owner.body.token)).send({ name: 'V' });
+  const sid = space.body.space.id;
+  const mem = await reg('vermem');
+  await request(app).post(`/api/spaces/${sid}/members`).set(auth(owner.body.token))
+    .send({ username: 'vermem', role: 'member' });
+  const viewer = await reg('verviewer');
+  await request(app).post(`/api/spaces/${sid}/members`).set(auth(owner.body.token))
+    .send({ username: 'verviewer', role: 'viewer' });
+  const noreg = await reg('noreg');
+
+  // ① 更新文档后 versions 列表 total=1 且内容为旧值
+  const doc = await request(app).post(`/api/spaces/${sid}/documents`).set(auth(mem.body.token))
+    .send({ title: '访谈记录', content: '初始内容v1' });
+  const did = doc.body.document.id;
+  const upd = await request(app).put(`/api/spaces/${sid}/documents/${did}`).set(auth(mem.body.token))
+    .send({ title: '访谈记录v2', content: '更新后的内容v2' });
+  assert.equal(upd.status, 200);
+  const verList = await request(app).get(`/api/spaces/${sid}/documents/${did}/versions`).set(auth(mem.body.token));
+  assert.equal(verList.status, 200);
+  assert.equal(verList.body.total, 1);
+  assert.equal(verList.body.versions[0].version, 1);
+  // 更新前的title被存入，旧标题为 '访谈记录'
+  assert.equal(verList.body.versions[0].title, '访谈记录');
+  // 列表不应包含 content
+  assert.equal(typeof verList.body.versions[0].content, 'undefined');
+
+  // ② 连续更新两次，第二次的旧值进版本库，version 递增
+  const upd2 = await request(app).put(`/api/spaces/${sid}/documents/${did}`).set(auth(mem.body.token))
+    .send({ title: '访谈记录v3', content: '更新后的内容v3' });
+  assert.equal(upd2.status, 200);
+  const verList2 = await request(app).get(`/api/spaces/${sid}/documents/${did}/versions`).set(auth(mem.body.token));
+  assert.equal(verList2.body.total, 2);
+  assert.equal(verList2.body.versions[0].version, 2);
+  assert.equal(verList2.body.versions[1].version, 1);
+
+  // ③ restore 后文档内容变回旧版本，且版本数 +1
+  const restore = await request(app).post(`/api/spaces/${sid}/documents/${did}/versions/1/restore`).set(auth(mem.body.token));
+  assert.equal(restore.status, 200);
+  const docAfter = await request(app).get(`/api/spaces/${sid}/documents/${did}`).set(auth(mem.body.token));
+  // 回滚前的内容存为新版本，然后变回版本1的内容
+  assert.equal(docAfter.body.document.content, '初始内容v1');
+  // 版本数应该+1（保存时留了快照）
+  const verList3 = await request(app).get(`/api/spaces/${sid}/documents/${did}/versions`).set(auth(mem.body.token));
+  assert.equal(verList3.body.total, 3);
+
+  // ④ viewer 访问 versions 接口可看列表但 restore 返回 403
+  await request(app).post(`/api/spaces/${sid}/members`).set(auth(owner.body.token))
+    .send({ username: 'verviewer', role: 'viewer' });
+  const vlist = await request(app).get(`/api/spaces/${sid}/documents/${did}/versions`).set(auth(viewer.body.token));
+  assert.equal(vlist.status, 200);
+  assert.equal(vlist.body.total, 3);
+  const vrestore = await request(app).post(`/api/spaces/${sid}/documents/${did}/versions/1/restore`).set(auth(viewer.body.token));
+  assert.equal(vrestore.status, 403);
+
+  // ⑤ 非成员 403
+  const nore = await request(app).get(`/api/spaces/${sid}/documents/${did}/versions`).set(auth(noreg.body.token));
+  assert.equal(nore.status, 403);
+  const norge = await request(app).post(`/api/spaces/${sid}/documents/${did}/versions/1/restore`).set(auth(noreg.body.token));
+  assert.equal(norge.status, 403);
+});
+
+// Continue from here...
+
 test('搜索仅返回自己可访问空间的文档（隔离）', async () => {
   const a = await reg('searchA');
   const sa = await request(app).post('/api/spaces').set(auth(a.body.token)).send({ name: 'SA' });
@@ -369,4 +434,111 @@ test('未匹配 API 路由返回 JSON 404', async () => {
   const res = await request(app).get('/api/this/route/does/not/exist');
   assert.equal(res.status, 404);
   assert.equal(typeof res.body.error, 'string');
+});
+
+// ---------------- WebSocket 实时协作 ----------------
+test('WS: 两成员连接同一空间后收到 presence', async () => {
+  const { createServer } = await import('node:http');
+  const srv = createServer(app);
+  attachWs(srv, db);
+  await new Promise(r => srv.listen(0, r));
+  const port = srv.address().port;
+
+  const wsA = new WebSocket('ws://127.0.0.1:' + port + '/ws?token=' + aToken + '&spaceId=' + spaceId);
+  const wsB = new WebSocket('ws://127.0.0.1:' + port + '/ws?token=' + bToken + '&spaceId=' + spaceId);
+
+  await new Promise((resolve) => {
+    wsA.on('open', resolve);
+    wsB.on('open', resolve);
+  });
+
+  const receivedA = [];
+  const receivedB = [];
+
+  wsA.on('message', (data) => receivedA.push(JSON.parse(data)));
+  wsB.on('message', (data) => receivedB.push(JSON.parse(data)));
+
+  // 等待 joined + presence 消息
+  await new Promise(r => setTimeout(r, 200));
+
+  const hasJoinedA = receivedA.some(m => m.type === 'joined');
+  const hasJoinedB = receivedB.some(m => m.type === 'joined');
+  const hasPresenceA = receivedA.some(m => m.type === 'presence');
+  const hasPresenceB = receivedB.some(m => m.type === 'presence');
+
+  assert.ok(hasJoinedA, 'A 应收到 joined');
+  assert.ok(hasJoinedB, 'B 应收到 joined');
+  assert.ok(hasPresenceA, 'A 应收到 presence');
+  assert.ok(hasPresenceB, 'B 应收到 presence');
+
+  // 验证 presence 中包含两个人
+  const presenceA = receivedA.find(m => m.type === 'presence');
+  const presenceB = receivedB.find(m => m.type === 'presence');
+  assert.ok(presenceA, 'A 应有 presence 消息');
+  assert.ok(presenceB, 'B 应有 presence 消息');
+  assert.equal(presenceA.users.length, 2, 'presence 中应有 2 个人');
+  assert.equal(presenceB.users.length, 2, 'presence 中应有 2 个人');
+
+  wsA.close();
+  wsB.close();
+  srv.close();
+});
+
+test('WS: A 编辑文档，B 收到 doc 消息', async () => {
+  const { createServer } = await import('node:http');
+  const srv = createServer(app);
+  attachWs(srv, db);
+  await new Promise(r => srv.listen(0, r));
+  const port = srv.address().port;
+
+  const wsA = new WebSocket('ws://127.0.0.1:' + port + '/ws?token=' + aToken + '&spaceId=' + spaceId);
+  const wsB = new WebSocket('ws://127.0.0.1:' + port + '/ws?token=' + bToken + '&spaceId=' + spaceId);
+
+  await new Promise((resolve) => {
+    wsA.on('open', resolve);
+    wsB.on('open', resolve);
+  });
+
+  let docMsgToB = null;
+  wsB.on('message', (data) => {
+    const msg = JSON.parse(data);
+    if (msg.type === 'doc') docMsgToB = msg;
+  });
+
+  // A 发送编辑
+  wsA.send(JSON.stringify({ type: 'edit', docId: 1, content: '# 标题\n远程内容', title: '测试文档' }));
+
+  await new Promise(r => setTimeout(r, 100));
+
+  assert.ok(docMsgToB, 'B 应收到 doc 消息');
+  assert.equal(docMsgToB.docId, 1, 'docId 应为 1');
+  assert.equal(docMsgToB.content, '# 标题\n远程内容', 'content 应正确');
+  assert.equal(docMsgToB.title, '测试文档', 'title 应正确');
+  assert.ok(docMsgToB.by, '应有 by 字段');
+  assert.equal(docMsgToB.by.username, 'alice', 'by.username 应为 alice');
+
+  wsA.close();
+  wsB.close();
+  srv.close();
+});
+
+test('WS: 非成员 token 连接被关闭', async () => {
+  const { createServer } = await import('node:http');
+  const srv = createServer(app);
+  attachWs(srv, db);
+  await new Promise(r => srv.listen(0, r));
+  const port = srv.address().port;
+
+  const ws = new WebSocket('ws://127.0.0.1:' + port + '/ws?token=' + fakeToken + '&spaceId=' + spaceId);
+
+  await new Promise(r => {
+    ws.onclose = r;
+    setTimeout(r, 5000); // 最多等待 5s
+  });
+
+  assert.ok(ws.closeCalled || ws.readyState === ws.CLOSED, '连接应被关闭');
+  // ws 关闭码应为 4001
+  // 注：ws.closeCode() 在 onclose 后可用
+
+  srv.close();
 });

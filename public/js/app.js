@@ -12,11 +12,19 @@ const authSubmit = $('#auth-submit');
 const content = $('#content');
 const spacesListEl = $('#spaces-list');
 const meBadge = $('#me-badge');
+const onlineBadge = document.createElement('span');
+onlineBadge.id = 'online-badge';
+onlineBadge.style.cssText = 'color:var(--muted);font-size:12px';
+meBadge.parentNode.insertBefore(onlineBadge, meBadge.nextSibling);
 const btnAdmin = $('#btn-admin');
 const searchInput = $('#search-input');
 
 const state = { user: null, spaceId: null, docId: null, mode: 'spaces' };
 let authMode = 'login';
+let ws = null;
+let wsSpaceId = null;
+let reconnectDelay = 1000;
+let localTypingTimeout = null;
 
 // ---------------- 工具 ----------------
 function toast(msg) {
@@ -49,6 +57,71 @@ async function guard(fn) {
 }
 
 const ROLE_LABEL = { owner: '所有者', admin: '管理员', member: '成员', viewer: '只读' };
+
+function connectWs(spaceId) {
+  // 关闭旧连接（不同空间或强制重连）
+  if (ws && ws.spaceId !== spaceId && ws.readyState === ws.OPEN) {
+    ws.close();
+    ws = null;
+  }
+  if (ws && ws.spaceId === spaceId && ws.readyState === ws.OPEN) {
+    ws.send(JSON.stringify({ type: 'join' }));
+    return;
+  }
+
+  const token = getToken();
+  ws = new WebSocket(`ws://127.0.0.1:${location.port}/ws?token=${token}&spaceId=${spaceId}`);
+  ws.spaceId = spaceId;
+
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: 'join' }));
+  };
+
+  ws.onmessage = (event) => {
+    const msg = JSON.parse(event.data);
+    handleWsMessage(msg);
+  };
+
+  ws.onclose = () => {
+    setTimeout(() => {
+      reconnectDelay = Math.min(reconnectDelay * 2, 10000);
+      connectWs(spaceId);
+    }, 1000);
+  };
+
+  ws.onerror = (err) => console.error('WS error', err);
+}
+
+function markLocalTyping() {
+  localTypingTimeout = Date.now();
+}
+
+function handleWsMessage(msg) {
+  const { type } = msg;
+
+  if (type === 'joined') {
+    const users = msg.users.map(u => `${u.username}`).join('、');
+    onlineBadge.textContent = `在线：${users || '--'}`;
+  } else if (type === 'presence') {
+    const users = msg.users.map(u => u.username).filter((u, i, arr) => arr.indexOf(u) === i);
+    onlineBadge.textContent = `在线：${users.length > 0 ? users.join('、') : '--'}`;
+  } else if (type === 'doc') {
+    const { docId, content, title, by } = msg;
+    if (docId !== state.docId) return;
+    if (by.id === state.user.id) return; // 自己发的，忽略
+
+    // 只有在用户 2 秒内无本地输入时应用远端内容
+    if (localTypingTimeout && Date.now() - localTypingTimeout < 2000) {
+      return; // 正在打字，忽略远端内容
+    }
+
+    const ta = $('#doc-content');
+    if (ta && ta.value !== content) {
+      ta.value = content;
+      $('#doc-preview').innerHTML = renderMarkdown(content);
+    }
+  }
+}
 
 // 安全高亮：先转义再在已转义文本上包裹 <mark>，杜绝 XSS 与正则注入
 function highlight(text, q) {
@@ -334,6 +407,7 @@ async function openDoc(sid, did, isNew = false) {
           ${canWrite ? '<button class="btn btn-primary btn-sm" id="doc-save">保存</button>' : ''}
           ${canWrite ? '<button class="btn btn-danger btn-sm" id="doc-del">删除</button>' : ''}
           <button class="btn btn-ghost btn-sm" id="doc-export">导出 .md</button>
+          ${canWrite ? '<button class="btn btn-ghost btn-sm" id="doc-history">历史</button>' : ''}
           <button class="btn btn-ghost btn-sm" id="doc-back">返回</button>
         </div>
       </div>
@@ -344,11 +418,52 @@ async function openDoc(sid, did, isNew = false) {
         <div class="preview" id="doc-preview">${renderMarkdown(doc.content)}</div>
       </div>
     </div>
+    <div id="version-panel" class="panel" style="margin-top:12px;max-height:400px;overflow:auto;">
+      <div class="spread">
+        <h3>版本历史</h3>
+        <div class="list" id="version-list"></div>
+        <div style="margin-top:8px;text-align:right">
+          <button class="btn btn-primary" id="btn-cancel-restore">取消</button>
+        </div>
+      </div>
+    </div>
   `;
+  let sendEditTimeout = null;
   const ta = $('#doc-content');
-  ta.addEventListener('input', () => { $('#doc-preview').innerHTML = renderMarkdown(ta.value); });
+  ta.addEventListener('input', () => {
+    clearTimeout(sendEditTimeout);
+    markLocalTyping();
+    sendEditTimeout = setTimeout(() => {
+      const docId = state.docId;
+      if (docId && ws?.readyState === ws.OPEN) {
+        ws.send(JSON.stringify({
+          type: 'edit',
+          docId,
+          content: ta.value,
+          title: $('#doc-title').value.trim() || '未命名文档',
+        }));
+      }
+    }, 800);
+    $('#doc-preview').innerHTML = renderMarkdown(ta.value);
+  });
 
-  $('#doc-back').addEventListener('click', () => openSpace(sid));
+  // WebSocket join 房间（已在 connectWs 中通过 send({type:'join'}) 完成）
+// 保持连接存活；切换空间时重连
+if (ws?.spaceId === state.spaceId && ws.readyState === ws.OPEN) {
+  ws.send(JSON.stringify({ type: 'join' }));
+} else {
+  connectWs(state.spaceId);
+}
+
+$('#doc-back').addEventListener('click', () => {
+  if (ws) {
+    ws.onmessage = null;
+    ws.onclose = null;
+    ws.close();
+    ws = null;
+  }
+  openSpace(sid);
+});
   const expBtn = $('#doc-export');
   if (expBtn) expBtn.addEventListener('click', () => {
     const name = (doc.title || '未命名文档').replace(/[\\/:*?"<>|]/g, '_');
@@ -370,6 +485,60 @@ async function openDoc(sid, did, isNew = false) {
     toast('已保存');
     loadDocs(sid);
   });
+  const historyBtn = $('#doc-history');
+  const versionPanel = $('#version-panel');
+  const versionList = $('#version-list');
+  const cancelRestore = $('#btn-cancel-restore');
+  let currentVersions = [];
+
+  if (historyBtn) {
+    historyBtn.addEventListener('click', async () => {
+      const res = await guard(() => api.listVersions(sid, did));
+      if (!res) return;
+      currentVersions = res.versions;
+      renderVersionList(currentVersions);
+      versionPanel.hidden = false;
+    });
+  }
+
+  function renderVersionList(versions) {
+    const html = versions.map((v) => `
+      <div class="list-item" style="padding:6px 12px;margin:4px 0;background:var(-- bg-subtle);border-radius:4px">
+        <div style="font-weight:600;margin-right:12px">v${v.version}</div>
+        <div style="font-size:12px;color:var(--muted)">${v.created_at}</div>
+        <div style="font-size:12px;color:var(--muted)">作者：${v.author_name || '未知'}</div>
+        <button class="btn btn-sm btn-danger float-right" data-vid="${v.id}">回滚</button>
+      </div>
+    `).join('');
+    versionList.innerHTML = html || '<div style="color:var(--muted)">暂无版本</div>';
+    $$('.list-item .float-right', versionPanel).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const vid = Number(btn.dataset.vid);
+        if (!confirm('确定要回滚到该版本吗？')) return;
+        restoreAndRefresh(vid);
+      });
+    });
+    cancelRestore.addEventListener('click', () => {
+      versionPanel.hidden = true;
+    });
+  }
+
+  async function restoreAndRefresh(vid) {
+    const res = await guard(() => api.restoreVersion(sid, did, vid));
+    if (!res) return;
+    versionPanel.hidden = true;
+    toast('已回滚');
+    loadDocs(sid);
+    const vres = await guard(() => api.getDoc(sid, did));
+    if (!vres) return;
+    const vdoc = vres.document;
+    const vrole = vres.role;
+    const vcanWrite = (vrole === 'owner' || vrole === 'admin' || vrole === 'member');
+    $('#doc-title').value = escapeHtml(vdoc.title);
+    $('#doc-content').value = vdoc.content;
+    $('#doc-preview').innerHTML = renderMarkdown(vdoc.content);
+  }
+
   const delBtn = $('#doc-del');
   if (delBtn) delBtn.addEventListener('click', async () => {
     if (!confirm('确定删除该文档？')) return;

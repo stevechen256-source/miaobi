@@ -1,8 +1,10 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:http';
 import { PORT, PUBLIC_DIR } from './config.js';
 import db from './db.js';
 import { hashPassword } from './auth.js';
+import { attachWs } from './ws.js';
 import { router as authRouter } from './routes/auth.js';
 import { router as spacesRouter } from './routes/spaces.js';
 import { router as documentsRouter } from './routes/documents.js';
@@ -48,7 +50,9 @@ const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.arg
 
 if (isMain) {
   ensureDefaultAdmin();
-  app.listen(PORT, () => {
+  const httpServer = createServer(app);
+  attachWs(httpServer, db);
+  httpServer.listen(PORT, () => {
     console.log(`妙笔 MiaoBi 运行中  ->  http://localhost:${PORT}`);
   });
 }

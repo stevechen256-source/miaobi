@@ -56,6 +56,27 @@ router.get('/spaces/:sid/documents/:docId', authenticate, (req, res) => {
   return res.json({ document, role });
 });
 
+// 保存版本快照（在事务中：插入旧版本 → 删除超量旧版本）
+function saveVersionSnapshot(db, docId, authorId, title, content) {
+  const effectiveTitle = title !== undefined ? title : '未命名文档';
+  const effectiveContent = content !== undefined ? content : '';
+  const verRow = db
+    .prepare('SELECT COALESCE(MAX(version),0) AS m FROM document_versions WHERE doc_id = ?')
+    .get(docId);
+  const newVersion = verRow.m + 1;
+  db.prepare(
+    'INSERT INTO document_versions (doc_id, version, title, content, author_id) VALUES (?, ?, ?, ?, ?)'
+  ).run(docId, newVersion, effectiveTitle, effectiveContent, authorId);
+  // 保留最新 50 个版本，删除最旧的
+  const total = db.prepare('SELECT COUNT(*) AS n FROM document_versions WHERE doc_id = ?').get(docId).n;
+  if (total > 50) {
+    const toDelete = total - 50;
+    db.prepare(
+      'DELETE FROM document_versions WHERE id IN (SELECT id FROM document_versions WHERE doc_id = ? ORDER BY version ASC LIMIT ?)'
+    ).run(docId, toDelete);
+  }
+}
+
 // 更新文档
 router.put('/spaces/:sid/documents/:docId', authenticate, (req, res) => {
   const sid = Number(req.params.sid);
@@ -73,9 +94,13 @@ router.put('/spaces/:sid/documents/:docId', authenticate, (req, res) => {
   if (!newTitle || !String(newTitle).trim()) {
     return res.status(400).json({ error: '文档标题不能为空' });
   }
-  db.prepare(
-    "UPDATE documents SET title = ?, content = ?, updated_at = datetime('now') WHERE id = ?"
-  ).run(newTitle.trim(), newContent, docId);
+  const tx = db.transaction(() => {
+    saveVersionSnapshot(db, docId, req.user.sub, document.title, document.content);
+    db.prepare(
+      "UPDATE documents SET title = ?, content = ?, updated_at = datetime('now') WHERE id = ?"
+    ).run(newTitle.trim(), newContent, docId);
+  });
+  tx();
   const updated = db.prepare('SELECT * FROM documents WHERE id = ?').get(docId);
   return res.json({ document: updated });
 });
@@ -93,6 +118,66 @@ router.delete('/spaces/:sid/documents/:docId', authenticate, (req, res) => {
   if (!document) return res.status(404).json({ error: '文档不存在' });
   db.prepare('DELETE FROM documents WHERE id = ?').run(docId);
   return res.json({ ok: true });
+});
+
+// 版本列表：按 version DESC，不返回 content 全文
+router.get('/spaces/:sid/documents/:docId/versions', authenticate, (req, res) => {
+  const sid = Number(req.params.sid);
+  const docId = Number(req.params.docId);
+  const role = spaceRole(sid, req.user.sub);
+  if (!role) return res.status(403).json({ error: '你不是该空间成员' });
+  // viewer 可看列表与详情，non-member 403
+  const memberRole = role; // 直接使用 role
+  // 所有人员（含 viewer）可看版本列表
+  const versions = db
+    .prepare(
+      'SELECT id, version, title, author_id, (SELECT username FROM users WHERE id = author_id) AS author_name, created_at FROM document_versions WHERE doc_id = ? ORDER BY version DESC'
+    )
+    .all(docId);
+  return res.json({ versions, total: versions.length });
+});
+
+// 版本详情
+router.get('/spaces/:sid/documents/:docId/versions/:vid', authenticate, (req, res) => {
+  const sid = Number(req.params.sid);
+  const docId = Number(req.params.docId);
+  const vid = Number(req.params.vid);
+  const role = spaceRole(sid, req.user.sub);
+  if (!role) return res.status(403).json({ error: '你不是该空间成员' });
+  const version = db
+    .prepare(
+      'SELECT id, version, title, content, author_id, (SELECT username FROM users WHERE id = author_id) AS author_name, created_at FROM document_versions WHERE id = ? AND doc_id = ?'
+    )
+    .get(vid, docId);
+  if (!version) return res.status(404).json({ error: '版本不存在' });
+  return res.json({ version });
+});
+
+// 回滚：把当前文档替换为该版本内容；回滚前也要先把当前内容存为新版本
+router.post('/spaces/:sid/documents/:docId/versions/:vid/restore', authenticate, (req, res) => {
+  const sid = Number(req.params.sid);
+  const docId = Number(req.params.docId);
+  const vid = Number(req.params.vid);
+  const role = spaceRole(sid, req.user.sub);
+  console.log('role=', role);
+  if (!role) return res.status(403).json({ error: '你不是该空间成员' });
+  if (!canWriteDoc(role)) return res.status(403).json({ error: '只读成员不能回滚' });
+  // 获取目标版本
+  const target = db
+    .prepare('SELECT * FROM document_versions WHERE doc_id = ? AND version = ?')
+    .get(docId, vid);
+  if (!target) return res.status(404).json({ error: '版本不存在' });
+  const tx = db.transaction(() => {
+    // 回滚前：先把当前内容存为新版本
+    saveVersionSnapshot(db, docId, req.user.sub);
+    // 替换文档内容
+    db.prepare(
+      "UPDATE documents SET title = ?, content = ?, updated_at = datetime('now') WHERE id = ?"
+    ).run(target.title, target.content, docId);
+  });
+  tx();
+  const updated = db.prepare('SELECT * FROM documents WHERE id = ?').get(docId);
+  return res.json({ document: updated });
 });
 
 // 全文搜索（仅搜索自己可访问的空间）
