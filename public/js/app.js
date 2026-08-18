@@ -679,6 +679,7 @@ async function renderAdmin() {
         <div class="stat"><div class="num">${stats.stats.users}</div><div class="lbl">用户</div></div>
         <div class="stat"><div class="num">${stats.stats.spaces}</div><div class="lbl">空间</div></div>
         <div class="stat"><div class="num">${stats.stats.documents}</div><div class="lbl">文档</div></div>
+        <div class="stat"><div class="num">${stats.stats.files || 0}</div><div class="lbl">文件</div></div>
         <div class="stat"><div class="num">${stats.stats.banned}</div><div class="lbl">已封禁</div></div>
       </div>
     </div>

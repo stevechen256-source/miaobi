@@ -50,6 +50,8 @@ router.get('/stats', (req, res) => {
     users: db.prepare('SELECT COUNT(*) AS c FROM users').get().c,
     spaces: db.prepare('SELECT COUNT(*) AS c FROM spaces').get().c,
     documents: db.prepare('SELECT COUNT(*) AS c FROM documents').get().c,
+    files: db.prepare('SELECT COUNT(*) AS c FROM files').get().c,
+    versions: db.prepare('SELECT COUNT(*) AS c FROM document_versions').get().c,
     banned: db.prepare("SELECT COUNT(*) AS c FROM users WHERE status = 'banned'").get().c,
   };
   return res.json({ stats });
