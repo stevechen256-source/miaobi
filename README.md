@@ -5,7 +5,7 @@
 ![SQLite](https://img.shields.io/badge/SQLite-better--sqlite3-003B57?logo=sqlite)
 ![Tests](https://img.shields.io/badge/tests-43%2F43-green)
 ![License](https://img.shields.io/badge/License-MIT-blue)
-[![CI](https://github.com/yourname/miaobi/actions/workflows/ci.yml/badge.svg)](https://github.com/yourname/miaobi/actions/workflows/ci.yml)
+[![CI](https://github.com/stevechen256-source/miaobi/actions/workflows/ci.yml/badge.svg)](https://github.com/stevechen256-source/miaobi/actions/workflows/ci.yml)
 
 一个开箱即用的团队知识沉淀与协作文档平台：注册登录 → 建工作空间 → 拉成员分角色 → 写 Markdown 文档 → 实时协作 → 全文搜索 → 文件分享 → 后台管理。后端 Node + Express + SQLite，前端原生 ES Module SPA，**零构建、零外部服务依赖、自包含**。
 
